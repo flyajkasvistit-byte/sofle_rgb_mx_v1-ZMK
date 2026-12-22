@@ -5,11 +5,18 @@
  */
 
 #include "bongo_cat.h"
+#include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
+#include <zmk/display.h>
+#include <zmk/event_manager.h>
+#include <zmk/events/position_state_changed.h>
 
 #define CAT_WIDTH 60
 #define CAT_HEIGHT 26
 #define CAT_WIDGET_HEIGHT 38
 #define CAT_IMAGE_X (CAT_WIDTH - 50)
+#define CAT_ACTIVE_MS 2000
+#define CAT_FRAME_MS 160
 
 LV_IMG_DECLARE(bongo_cat_left1);
 LV_IMG_DECLARE(bongo_cat_right1);
@@ -18,6 +25,42 @@ LV_IMG_DECLARE(bongo_cat_both1);
 static const void *cat_frames[] = {
     &bongo_cat_left1, &bongo_cat_both1, &bongo_cat_right1, &bongo_cat_both1,
 };
+
+static lv_obj_t *cat_image;
+static atomic_t cat_ready;
+static atomic_t last_press_ms;
+static size_t frame;
+
+static void draw_cat(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(cat_work, draw_cat);
+
+/* All image updates, including the final resting pose, run on the display queue. */
+static void draw_cat(struct k_work *work) {
+    uint32_t elapsed = k_uptime_get_32() - (uint32_t)atomic_get(&last_press_ms);
+    if (elapsed >= CAT_ACTIVE_MS) {
+        lv_img_set_src(cat_image, &bongo_cat_both1);
+        frame = 0;
+        return;
+    }
+
+    lv_img_set_src(cat_image, cat_frames[frame]);
+    frame = (frame + 1) % ARRAY_SIZE(cat_frames);
+    k_work_schedule_for_queue(zmk_display_work_q(), &cat_work,
+                              K_MSEC(MIN(CAT_FRAME_MS, CAT_ACTIVE_MS - elapsed)));
+}
+
+static int cat_key_event(const zmk_event_t *eh) {
+    const struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);
+    if (ev->state && atomic_get(&cat_ready)) {
+        atomic_set(&last_press_ms, k_uptime_get_32());
+        /* An already scheduled frame keeps its deadline during rapid input. */
+        k_work_schedule_for_queue(zmk_display_work_q(), &cat_work, K_NO_WAIT);
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(sofle_cat, cat_key_event);
+ZMK_SUBSCRIPTION(sofle_cat, zmk_position_state_changed);
 
 static lv_obj_t *create_keyboard_half(lv_obj_t *parent, bool right_half) {
     static lv_style_t keyboard_style;
@@ -96,16 +139,13 @@ int zmk_widget_bongo_cat_init(struct zmk_widget_bongo_cat *widget, lv_obj_t *par
     lv_obj_set_size(widget->obj, CAT_WIDTH, CAT_WIDGET_HEIGHT);
     lv_obj_center(widget->obj);
 
-    lv_obj_t *cat = lv_animimg_create(widget->obj);
-    lv_obj_set_size(cat, CAT_WIDTH, CAT_HEIGHT);
-    lv_obj_set_pos(cat, CAT_IMAGE_X + 3, 5);
-    lv_animimg_set_src(cat, cat_frames, sizeof(cat_frames) / sizeof(cat_frames[0]));
-    lv_animimg_set_duration(cat, 2000);
-    lv_animimg_set_repeat_count(cat, LV_ANIM_REPEAT_INFINITE);
-    lv_animimg_start(cat);
+    cat_image = lv_img_create(widget->obj);
+    lv_img_set_src(cat_image, &bongo_cat_both1);
+    lv_obj_set_pos(cat_image, CAT_IMAGE_X + 3, 5);
 
     lv_obj_set_pos(create_keyboard_half(widget->obj, false), 17, 21);
     lv_obj_set_pos(create_keyboard_half(widget->obj, true), 36, 25);
+    atomic_set(&cat_ready, 1);
 
     return 0;
 }
