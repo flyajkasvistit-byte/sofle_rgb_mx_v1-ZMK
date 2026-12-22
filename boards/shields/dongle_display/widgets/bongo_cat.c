@@ -4,98 +4,20 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include <zephyr/kernel.h>
-#include <zephyr/bluetooth/services/bas.h>
-
-#include <zephyr/logging/log.h>
-LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
-
-#include <zmk/display.h>
-#include <zmk/event_manager.h>
-#include <zmk/events/wpm_state_changed.h>
-#include <zmk/wpm.h>
-
 #include "bongo_cat.h"
-
-#define SRC(array) (const void **)array, sizeof(array) / sizeof(lv_img_dsc_t *)
-
-static sys_slist_t widgets = SYS_SLIST_STATIC_INIT(&widgets);
 
 #define CAT_WIDTH 60
 #define CAT_HEIGHT 26
 #define CAT_WIDGET_HEIGHT 38
 #define CAT_IMAGE_X (CAT_WIDTH - 50)
 
-LV_IMG_DECLARE(bongo_cat_none);
 LV_IMG_DECLARE(bongo_cat_left1);
-LV_IMG_DECLARE(bongo_cat_left2);
 LV_IMG_DECLARE(bongo_cat_right1);
-LV_IMG_DECLARE(bongo_cat_right2);
 LV_IMG_DECLARE(bongo_cat_both1);
-LV_IMG_DECLARE(bongo_cat_both1_open);
-LV_IMG_DECLARE(bongo_cat_both2);
-LV_IMG_DECLARE(bongo_blast_1);
-LV_IMG_DECLARE(bongo_blast_2);
-LV_IMG_DECLARE(bongo_blast_3);
 
-#define ANIMATION_SPEED_IDLE 10000
-const lv_img_dsc_t *idle_imgs[] = {
-    &bongo_cat_both1_open,
-    &bongo_cat_both1_open,
-    &bongo_cat_both1_open,
-    &bongo_cat_both1,
+static const void *cat_frames[] = {
+    &bongo_cat_left1, &bongo_cat_both1, &bongo_cat_right1, &bongo_cat_both1,
 };
-
-#define ANIMATION_SPEED_SLOW 2000
-const lv_img_dsc_t *slow_imgs[] = {
-    &bongo_cat_left1,
-    &bongo_cat_both1,
-    &bongo_cat_both1,
-    &bongo_cat_right1,
-    &bongo_cat_both1,
-    &bongo_cat_both1,
-    &bongo_cat_left1,
-    &bongo_cat_both1,
-    &bongo_cat_both1,
-};
-
-#define ANIMATION_SPEED_MID 500
-const lv_img_dsc_t *mid_imgs[] = {
-    &bongo_cat_left2,
-    &bongo_cat_left1,
-    &bongo_cat_none,
-    &bongo_cat_right2,
-    &bongo_cat_right1,
-    &bongo_cat_none,
-};
-
-#define ANIMATION_SPEED_FAST 200
-const lv_img_dsc_t *fast_imgs[] = {
-    &bongo_cat_both2,
-    &bongo_cat_both1,
-    &bongo_cat_none,
-    &bongo_cat_none,
-};
-
-#define ANIMATION_SPEED_BLAST 4500
-const lv_img_dsc_t *blast_imgs[] = {
-    &bongo_blast_1,
-    &bongo_blast_2,
-    &bongo_blast_3,
-};
-
-struct bongo_cat_wpm_status_state {
-    uint8_t wpm;
-};
-
-enum anim_state {
-    anim_state_none,
-    anim_state_idle,
-    anim_state_slow,
-    anim_state_mid,
-    anim_state_fast,
-    anim_state_overdrive
-} current_anim_state;
 
 static lv_obj_t *create_keyboard_half(lv_obj_t *parent, bool right_half) {
     static lv_style_t keyboard_style;
@@ -168,114 +90,22 @@ static lv_obj_t *create_keyboard_half(lv_obj_t *parent, bool right_half) {
     return half;
 }
 
-static lv_obj_t *create_blast(lv_obj_t *parent) {
-    lv_obj_t *blast = lv_animimg_create(parent);
-    lv_animimg_set_src(blast, SRC(blast_imgs));
-    lv_animimg_set_duration(blast, ANIMATION_SPEED_BLAST);
-    lv_animimg_set_repeat_count(blast, LV_ANIM_REPEAT_INFINITE);
-    lv_obj_set_pos(blast, 24, 12);
-    lv_animimg_start(blast);
-    lv_obj_add_flag(blast, LV_OBJ_FLAG_HIDDEN);
-
-    return blast;
-}
-
-static void set_blast_visible(struct zmk_widget_bongo_cat *widget, bool visible) {
-    if (visible) {
-        lv_obj_clear_flag(widget->blast_obj, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(widget->blast_obj, LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
-static void set_animation(struct zmk_widget_bongo_cat *widget, struct bongo_cat_wpm_status_state state) {
-    lv_obj_t *animing = widget->anim_obj;
-
-    if (state.wpm < 5) {
-        if (current_anim_state != anim_state_idle) {
-            lv_animimg_set_src(animing, SRC(idle_imgs));
-            lv_animimg_set_duration(animing, ANIMATION_SPEED_IDLE);
-            lv_animimg_set_repeat_count(animing, LV_ANIM_REPEAT_INFINITE);
-            lv_animimg_start(animing);
-            set_blast_visible(widget, false);
-            current_anim_state = anim_state_idle;
-        }
-    } else if (state.wpm < 30) {
-        if (current_anim_state != anim_state_slow) {
-            lv_animimg_set_src(animing, SRC(slow_imgs));
-            lv_animimg_set_duration(animing, ANIMATION_SPEED_SLOW);
-            lv_animimg_set_repeat_count(animing, LV_ANIM_REPEAT_INFINITE);
-            lv_animimg_start(animing);
-            set_blast_visible(widget, false);
-            current_anim_state = anim_state_slow;
-        }
-    } else if (state.wpm < 70) {
-        if (current_anim_state != anim_state_mid) {
-            lv_animimg_set_src(animing, SRC(mid_imgs));
-            lv_animimg_set_duration(animing, ANIMATION_SPEED_MID);
-            lv_animimg_set_repeat_count(animing, LV_ANIM_REPEAT_INFINITE);
-            lv_animimg_start(animing);
-            set_blast_visible(widget, false);
-            current_anim_state = anim_state_mid;
-        }
-    } else if (state.wpm < 100) {
-        if (current_anim_state != anim_state_fast) {
-            lv_animimg_set_src(animing, SRC(fast_imgs));
-            lv_animimg_set_duration(animing, ANIMATION_SPEED_FAST);
-            lv_animimg_set_repeat_count(animing, LV_ANIM_REPEAT_INFINITE);
-            lv_animimg_start(animing);
-            set_blast_visible(widget, false);
-            current_anim_state = anim_state_fast;
-        }
-    } else {
-        if (current_anim_state != anim_state_overdrive) {
-            lv_animimg_set_src(animing, SRC(fast_imgs));
-            lv_animimg_set_duration(animing, 90);
-            lv_animimg_set_repeat_count(animing, LV_ANIM_REPEAT_INFINITE);
-            lv_animimg_start(animing);
-            set_blast_visible(widget, true);
-            current_anim_state = anim_state_overdrive;
-        }
-    }
-}
-
-struct bongo_cat_wpm_status_state bongo_cat_wpm_status_get_state(const zmk_event_t *eh) {
-    struct zmk_wpm_state_changed *ev = as_zmk_wpm_state_changed(eh);
-    return (struct bongo_cat_wpm_status_state) { .wpm = ev->state };
-};
-
-void bongo_cat_wpm_status_update_cb(struct bongo_cat_wpm_status_state state) {
-    struct zmk_widget_bongo_cat *widget;
-    SYS_SLIST_FOR_EACH_CONTAINER(&widgets, widget, node) { set_animation(widget, state); }
-}
-
-ZMK_DISPLAY_WIDGET_LISTENER(widget_bongo_cat, struct bongo_cat_wpm_status_state,
-                            bongo_cat_wpm_status_update_cb, bongo_cat_wpm_status_get_state)
-
-ZMK_SUBSCRIPTION(widget_bongo_cat, zmk_wpm_state_changed);
-
 int zmk_widget_bongo_cat_init(struct zmk_widget_bongo_cat *widget, lv_obj_t *parent) {
     widget->obj = lv_obj_create(parent);
     lv_obj_remove_style_all(widget->obj);
     lv_obj_set_size(widget->obj, CAT_WIDTH, CAT_WIDGET_HEIGHT);
     lv_obj_center(widget->obj);
 
-    widget->anim_obj = lv_animimg_create(widget->obj);
-    lv_obj_set_size(widget->anim_obj, CAT_WIDTH, CAT_HEIGHT);
-    lv_obj_set_pos(widget->anim_obj, CAT_IMAGE_X + 3, 5);
+    lv_obj_t *cat = lv_animimg_create(widget->obj);
+    lv_obj_set_size(cat, CAT_WIDTH, CAT_HEIGHT);
+    lv_obj_set_pos(cat, CAT_IMAGE_X + 3, 5);
+    lv_animimg_set_src(cat, cat_frames, sizeof(cat_frames) / sizeof(cat_frames[0]));
+    lv_animimg_set_duration(cat, 2000);
+    lv_animimg_set_repeat_count(cat, LV_ANIM_REPEAT_INFINITE);
+    lv_animimg_start(cat);
 
-    widget->keyboard_left_obj = create_keyboard_half(widget->obj, false);
-    lv_obj_set_pos(widget->keyboard_left_obj, 17, 21);
-
-    widget->keyboard_right_obj = create_keyboard_half(widget->obj, true);
-    lv_obj_set_pos(widget->keyboard_right_obj, 36, 25);
-
-    widget->blast_obj = create_blast(widget->obj);
-
-    sys_slist_append(&widgets, &widget->node);
-
-    widget_bongo_cat_init();
-    set_animation(widget, (struct bongo_cat_wpm_status_state){.wpm = 0});
+    lv_obj_set_pos(create_keyboard_half(widget->obj, false), 17, 21);
+    lv_obj_set_pos(create_keyboard_half(widget->obj, true), 36, 25);
 
     return 0;
 }
